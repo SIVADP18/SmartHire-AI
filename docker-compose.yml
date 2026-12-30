@@ -148,10 +148,29 @@ services:
     networks:
       - smarthire_net
 
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./smarthire-caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      backend:
+        condition: service_healthy
+    networks:
+      - smarthire_net
+
 volumes:
   postgres_data:
   redis_data:
   media_data:
+  caddy_data:
+  caddy_config:
 
 networks:
   smarthire_net:
