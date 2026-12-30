@@ -13,6 +13,7 @@ from django.http import FileResponse, HttpResponse
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from django.utils.html import escape
+from fpdf import FPDF
 from rest_framework import generics
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.exceptions import NotFound, PermissionDenied, ValidationError
@@ -1771,6 +1772,134 @@ class InterviewReportDownloadView(APIView):
                     "practice_recommendations": feedback.practice_recommendations if feedback else [],
                 },
             })
+
+        if request.query_params.get("format") == "pdf":
+            pdf = FPDF()
+            pdf.set_auto_page_break(auto=True, margin=15)
+            pdf.add_page()
+
+            def pdf_text(value):
+                return str(value or "").encode(
+                    "latin-1", "replace"
+                ).decode("latin-1")
+
+            def pdf_heading(value):
+                pdf.ln(4)
+                pdf.set_x(pdf.l_margin)
+                pdf.set_font("Helvetica", "B", 13)
+                pdf.multi_cell(0, 8, pdf_text(value), new_x="LMARGIN", new_y="NEXT")
+
+            def pdf_paragraph(value):
+                pdf.set_x(pdf.l_margin)
+                pdf.set_font("Helvetica", size=10)
+                pdf.multi_cell(0, 6, pdf_text(value), new_x="LMARGIN", new_y="NEXT")
+
+            pdf.set_font("Helvetica", "B", 17)
+            pdf.multi_cell(
+                0, 10,
+                "SmartHire AI - Interview Assessment Report",
+                new_x="LMARGIN",
+                new_y="NEXT",
+            )
+
+            pdf_heading("Candidate Details")
+            candidate_name = (
+                interview.candidate.get_full_name()
+                or interview.candidate.username
+            )
+            pdf_paragraph(f"Candidate: {candidate_name}")
+            pdf_paragraph(
+                f"Email: {interview.candidate.email}"
+            )
+            pdf_paragraph(
+                f"Role: {interview.target_role}"
+            )
+            pdf_paragraph(
+                f"Track: {interview.interview_type}"
+            )
+            pdf_paragraph(
+                f"Difficulty: {interview.difficulty}"
+            )
+            pdf_paragraph(
+                f"Status: {interview.status}"
+            )
+
+            pdf_heading("Assessment Scores")
+            score_fields = [
+                ("Overall", "overall_score"),
+                ("Communication", "communication_score"),
+                ("Confidence", "confidence_score"),
+                ("Technical", "technical_score"),
+                ("Professionalism", "professionalism_score"),
+            ]
+
+            for label, field in score_fields:
+                value = (
+                    getattr(assessment, field)
+                    if assessment else None
+                )
+                pdf_paragraph(
+                    f"{label}: "
+                    f"{'Unavailable' if value is None else value}"
+                )
+
+            if behavioral:
+                pdf_heading("Behavioral Metrics")
+                pdf_paragraph(
+                    "Eye contact: "
+                    f"{behavioral.eye_contact_percentage}%"
+                )
+                pdf_paragraph(
+                    "Face visible: "
+                    f"{behavioral.face_visible_percentage}%"
+                )
+
+            pdf_heading("Strengths")
+            for item in (
+                feedback.strengths if feedback else []
+            ):
+                pdf_paragraph(f"- {item}")
+
+            pdf_heading("Areas to Improve")
+            for item in (
+                feedback.weaknesses if feedback else []
+            ):
+                pdf_paragraph(f"- {item}")
+
+            pdf_heading("Practice Recommendations")
+            for item in (
+                feedback.practice_recommendations
+                if feedback else []
+            ):
+                pdf_paragraph(f"- {item}")
+
+            pdf_heading("Questions and Evaluations")
+            for question in questions:
+                answer = getattr(question, "answer", None)
+                evaluation = (
+                    answer.evaluation or {}
+                    if answer else {}
+                )
+
+                pdf_heading(f"Question {question.order}")
+                pdf_paragraph(question.question_text)
+                pdf_paragraph(
+                    "Answer: "
+                    f"{answer.answer_text if answer else 'Not answered'}"
+                )
+                pdf_paragraph(
+                    "Feedback: "
+                    f"{evaluation.get('overall_feedback', 'No evaluation recorded')}"
+                )
+
+            response = HttpResponse(
+                bytes(pdf.output()),
+                content_type="application/pdf",
+            )
+            response["Content-Disposition"] = (
+                f'attachment; filename="smarthire-report-{interview.id}.pdf"'
+            )
+            return response
 
         def fmt_score(val):
             return "Unavailable" if val is None else str(val)
