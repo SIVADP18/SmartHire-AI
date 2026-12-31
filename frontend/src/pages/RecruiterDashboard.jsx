@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { Badge, SkillChip } from "../components/ui";
 import { useAuth } from "../context/AuthContext";
-import { DEFAULT_TEMPLATES, requestJson } from "../services/api";
+import { DEFAULT_TEMPLATES, downloadInterviewReport, requestJson } from "../services/api";
 
 function sessionStatusVariant(status) {
   if (status === "COMPLETED") return "success";
@@ -33,6 +33,7 @@ export default function RecruiterDashboard() {
   const [sessionSearch, setSessionSearch] = useState("");
   const [sessionStatusFilter, setSessionStatusFilter] = useState("ALL");
   const [errorMessage, setErrorMessage] = useState("");
+  const [downloadingPdf, setDownloadingPdf] = useState(false);
 
   useEffect(() => {
     if (!accessToken) return;
@@ -61,6 +62,18 @@ export default function RecruiterDashboard() {
       setActiveNav("recruiter-sessions");
     } catch (error) {
       setErrorMessage(error.message);
+    }
+  }
+
+  async function handleDownloadPdfReport(interviewId) {
+    setErrorMessage("");
+    setDownloadingPdf(true);
+    try {
+      await downloadInterviewReport(interviewId, "pdf");
+    } catch (error) {
+      setErrorMessage(error.message);
+    } finally {
+      setDownloadingPdf(false);
     }
   }
 
@@ -594,12 +607,24 @@ export default function RecruiterDashboard() {
             )}
             {selectedInterview ? (
               <div>
-                <h3>
-                  {selectedInterview.target_role} ({selectedInterview.status})
-                </h3>
-                <p className="muted">
-                  {selectedInterview.interview_type} · {selectedInterview.difficulty}
-                </p>
+                <div className="panel-heading">
+                  <div>
+                    <h3>
+                      {selectedInterview.target_role} ({selectedInterview.status})
+                    </h3>
+                    <p className="muted">
+                      {selectedInterview.interview_type} · {selectedInterview.difficulty}
+                    </p>
+                  </div>
+                  <button
+                    className="secondary-button"
+                    type="button"
+                    disabled={downloadingPdf}
+                    onClick={() => handleDownloadPdfReport(selectedInterview.id)}
+                  >
+                    {downloadingPdf ? "Downloading PDF..." : "Download PDF"}
+                  </button>
+                </div>
                 {recruiterInspectAssessment && (
                   <div className="metric-grid" style={{ marginTop: 12, marginBottom: 12 }}>
                     <article className="metric-card">

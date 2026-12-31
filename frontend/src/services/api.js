@@ -245,3 +245,25 @@ export async function uploadJsonWithProgress(path, { token, body, onProgress }) 
   }
   return result.data;
 }
+
+export async function downloadInterviewReport(interviewId, format = "html") {
+  const isPdf = format === "pdf";
+  const path = isPdf
+    ? `/interviews/${interviewId}/report/?format=pdf`
+    : `/interviews/${interviewId}/report/`;
+  const response = await authenticatedFetch(path, {});
+  if (!response.ok) {
+    throw new Error(
+      `${isPdf ? "PDF report" : "Report"} download failed with status ${response.status}.`,
+    );
+  }
+  const blob = await response.blob();
+  const fileUrl = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = fileUrl;
+  link.download = `smarthire-report-${interviewId}.${isPdf ? "pdf" : "html"}`;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  window.setTimeout(() => URL.revokeObjectURL(fileUrl), 30000);
+}

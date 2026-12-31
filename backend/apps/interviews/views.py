@@ -1739,6 +1739,12 @@ class CandidateAnalyticsView(APIView):
 class InterviewReportDownloadView(APIView):
     permission_classes = [IsAuthenticated]
 
+    def perform_content_negotiation(self, request, force=False):
+        if request.query_params.get("format") == "pdf":
+            renderer = self.get_renderers()[0]
+            return (renderer, renderer.media_type)
+        return super().perform_content_negotiation(request, force=force)
+
     def get(self, request, pk):
         interview = get_object_or_404(Interview, pk=pk)
         if request.user.role not in ("RECRUITER", "ADMIN") and interview.candidate != request.user:

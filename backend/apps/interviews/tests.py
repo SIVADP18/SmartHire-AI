@@ -2377,6 +2377,88 @@ class CandidateInterviewAccessTests(TestCase):
             oauth_res = self.client.post("/api/auth/oauth/google/", {"id_token": "x"}, format="json")
             self.assertEqual(oauth_res.status_code, 501)
 
+    def test_pdf_report_download_and_role_permissions(self):
+        from .models import AssessmentFeedback, InterviewAssessment
+
+        interview = self.candidate.interviews.create(
+            target_role="Backend Engineer",
+            interview_type=Interview.InterviewType.TECHNICAL,
+            difficulty=Interview.Difficulty.MEDIUM,
+            status=Interview.Status.COMPLETED,
+            total_questions=1,
+            current_question=1,
+        )
+        q = interview.questions.create(
+            question_text="Explain connection pooling in PostgreSQL.",
+            category="Databases",
+            topic="PostgreSQL",
+            order=1,
+        )
+        Answer.objects.create(
+            question=q,
+            answer_text="Connection pooling reuses open database connections to reduce handshake overhead.",
+            evaluation={"overall_feedback": "Clear explanation."},
+        )
+        InterviewAssessment.objects.create(
+            interview=interview,
+            communication_score=84.0,
+            confidence_score=80.0,
+            technical_score=86.0,
+            professionalism_score=88.0,
+            overall_score=84.4,
+            rating="Good",
+        )
+        AssessmentFeedback.objects.create(
+            interview=interview,
+            strengths=["Concise technical explanation"],
+            weaknesses=["Add pool sizing formulas"],
+            practice_recommendations=["Benchmark PgBouncer under load"],
+        )
+
+        # Unauthenticated rejected
+        self.client.force_authenticate(user=None)
+        unauth_res = self.client.get(f"/api/interviews/{interview.pk}/report/?format=pdf")
+        self.assertEqual(unauth_res.status_code, 401)
+
+        # Other candidate rejected
+        self.client.force_authenticate(self.other_candidate)
+        other_res = self.client.get(f"/api/interviews/{interview.pk}/report/?format=pdf")
+        self.assertEqual(other_res.status_code, 403)
+
+        # Candidate owner succeeds
+        self.client.force_authenticate(self.candidate)
+        cand_res = self.client.get(f"/api/interviews/{interview.pk}/report/?format=pdf")
+        self.assertEqual(cand_res.status_code, 200)
+        self.assertIn("application/pdf", cand_res["Content-Type"])
+        self.assertIn(f'smarthire-report-{interview.pk}.pdf', cand_res["Content-Disposition"])
+        self.assertTrue(cand_res.content.startswith(b"%PDF-"))
+
+        # Recruiter succeeds
+        recruiter = User.objects.create_user(
+            username="pdf_recruiter",
+            email="pdf_recruiter@example.com",
+            password="StrongPassword123!",
+            role=User.Role.RECRUITER,
+        )
+        self.client.force_authenticate(recruiter)
+        rec_res = self.client.get(f"/api/interviews/{interview.pk}/report/?format=pdf")
+        self.assertEqual(rec_res.status_code, 200)
+        self.assertIn("application/pdf", rec_res["Content-Type"])
+        self.assertTrue(rec_res.content.startswith(b"%PDF-"))
+
+        # Admin succeeds
+        admin = User.objects.create_user(
+            username="pdf_admin",
+            email="pdf_admin@example.com",
+            password="StrongPassword123!",
+            role=User.Role.ADMIN,
+        )
+        self.client.force_authenticate(admin)
+        admin_res = self.client.get(f"/api/interviews/{interview.pk}/report/?format=pdf")
+        self.assertEqual(admin_res.status_code, 200)
+        self.assertIn("application/pdf", admin_res["Content-Type"])
+        self.assertTrue(admin_res.content.startswith(b"%PDF-"))
+
     def test_transcript_preserve_and_edit_keeps_original_whisper_text(self):
         from unittest.mock import Mock, patch
         from django.core.files.uploadedfile import SimpleUploadedFile

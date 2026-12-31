@@ -19,6 +19,7 @@ import {
   aiSourceLabel,
   authenticatedFetch,
   categorizeTechnologies,
+  downloadInterviewReport,
   requestJson,
   uploadJsonWithProgress,
 } from "../services/api";
@@ -206,6 +207,7 @@ export default function CandidateDashboard() {
   const [roomQuestionIndex, setRoomQuestionIndex] = useState(0);
   const [assessmentData, setAssessmentData] = useState(null);
   const [assessmentError, setAssessmentError] = useState("");
+  const [reportDownloadingFormat, setReportDownloadingFormat] = useState("");
   const [isRequestingTranscript, setIsRequestingTranscript] = useState(false);
   const [isAnalyzingVideo, setIsAnalyzingVideo] = useState(false);
   const [activeNav, setActiveNav] = useState("overview");
@@ -1537,27 +1539,15 @@ export default function CandidateDashboard() {
     }
   }
 
-  async function handleReportDownload(interviewId) {
+  async function handleReportDownload(interviewId, format = "html") {
     setAssessmentError("");
+    setReportDownloadingFormat(format);
     try {
-      const response = await authenticatedFetch(
-        `/interviews/${interviewId}/report/`,
-        {},
-      );
-      if (!response.ok) {
-        throw new Error(`Report download failed with status ${response.status}.`);
-      }
-      const blob = await response.blob();
-      const fileUrl = URL.createObjectURL(blob);
-      const link = document.createElement("a");
-      link.href = fileUrl;
-      link.download = `smarthire-report-${interviewId}.html`;
-      document.body.appendChild(link);
-      link.click();
-      link.remove();
-      window.setTimeout(() => URL.revokeObjectURL(fileUrl), 30000);
+      await downloadInterviewReport(interviewId, format);
     } catch (error) {
       setAssessmentError(error.message);
+    } finally {
+      setReportDownloadingFormat("");
     }
   }
 
@@ -3523,9 +3513,18 @@ export default function CandidateDashboard() {
                         <button
                           className="secondary-button"
                           type="button"
-                          onClick={() => handleReportDownload(selectedInterview.id)}
+                          disabled={Boolean(reportDownloadingFormat)}
+                          onClick={() => handleReportDownload(selectedInterview.id, "html")}
                         >
-                          Download report
+                          {reportDownloadingFormat === "html" ? "Downloading HTML..." : "Download report"}
+                        </button>
+                        <button
+                          className="secondary-button"
+                          type="button"
+                          disabled={Boolean(reportDownloadingFormat)}
+                          onClick={() => handleReportDownload(selectedInterview.id, "pdf")}
+                        >
+                          {reportDownloadingFormat === "pdf" ? "Downloading PDF..." : "Download PDF"}
                         </button>
                       </div>
                     </div>
