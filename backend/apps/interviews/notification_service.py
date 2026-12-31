@@ -81,6 +81,7 @@ def create_notification(
                 .first()
             )
             if existing is not None:
+                existing._was_created = False
                 return existing
 
         note = Notification.objects.create(
@@ -90,6 +91,7 @@ def create_notification(
             message=message,
             category=category,
         )
+        note._was_created = True
 
     _send_optional_email(
         recipient=recipient,

@@ -33,7 +33,7 @@ def send_upcoming_interview_reminders(self, window_hours=24):
                 category=Notification.Category.INTERVIEW,
                 title__startswith="Upcoming interview reminder:",
             ).exists()
-            create_notification(
+            note = create_notification(
                 recipient=interview.candidate,
                 interview=interview,
                 category=Notification.Category.INTERVIEW,
@@ -46,7 +46,7 @@ def send_upcoming_interview_reminders(self, window_hours=24):
                 dedup_key="Upcoming interview reminder:",
                 is_reminder=True,
             )
-            if not before_exists:
+            if getattr(note, "_was_created", not before_exists):
                 sent_count += 1
         except Exception:
             logger.exception("Failed upcoming interview reminder for interview %s", interview.pk)
@@ -82,7 +82,7 @@ def send_pending_assessment_reminders(self, stale_minutes=15):
                 category=Notification.Category.ASSESSMENT,
                 title__startswith="Pending assessment reminder:",
             ).exists()
-            create_notification(
+            note = create_notification(
                 recipient=interview.candidate,
                 interview=interview,
                 category=Notification.Category.ASSESSMENT,
@@ -95,7 +95,7 @@ def send_pending_assessment_reminders(self, stale_minutes=15):
                 dedup_key="Pending assessment reminder:",
                 is_reminder=True,
             )
-            if not before_exists:
+            if getattr(note, "_was_created", not before_exists):
                 sent_count += 1
         except Exception:
             logger.exception("Failed pending assessment reminder for interview %s", interview.pk)
