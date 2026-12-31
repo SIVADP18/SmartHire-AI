@@ -102,6 +102,15 @@ jobs:
           --health-interval=10s
           --health-timeout=5s
           --health-retries=5
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd="redis-cli ping"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=5
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -132,9 +141,12 @@ jobs:
           DB_PASSWORD: ci_only_password
           DB_HOST: 127.0.0.1
           DB_PORT: "5432"
+          CELERY_BROKER_URL: redis://127.0.0.1:6379/0
+          CELERY_RESULT_BACKEND: redis://127.0.0.1:6379/1
           AI_DETERMINISTIC_FALLBACK: "True"
           SPEECH_TRANSCRIPTION_PROVIDER: local
         run: |
+          python -c "import redis; assert redis.Redis(host='127.0.0.1', port=6379).ping() is True"
           python manage.py migrate --noinput
           python manage.py test apps.interviews.tests.NotificationPostgresConcurrencyTests --verbosity=2
 
