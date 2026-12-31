@@ -42,7 +42,7 @@ jobs:
           set -euo pipefail
 
           REPO_DIR="/home/ec2-user/AI-Driven-Interview-Intelligence-Platform-for-Communication-and-Candidate-Skill-Evaluation"
-          FORK_URL="https://github.com/SIVADP18/AI-Driven-Interview-Intelligence-Platform-for-Communication-and-Candidate-Skill-Evaluation.git"
+          FORK_URL="https://github.com/SIVADP18/SmartHire-AI.git"
           BRANCH="SivaDP"
 
           cd "$REPO_DIR"
