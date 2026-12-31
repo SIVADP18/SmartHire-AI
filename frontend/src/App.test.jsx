@@ -1652,7 +1652,7 @@ describe("candidate milestone two workflow", () => {
       expect(pdfCalls[0].headers.Authorization).toMatch(/^Bearer /);
 
       resolvePdf(
-        new Response(new Blob(["%PDF-1.4\n"], { type: "application/pdf" }), {
+        new Response("%PDF-1.4\n", {
           status: 200,
           headers: { "Content-Type": "application/pdf" },
         }),
@@ -1723,7 +1723,7 @@ describe("candidate milestone two workflow", () => {
           return Promise.resolve(new Response("Forbidden", { status: 403 }));
         }
         return Promise.resolve(
-          new Response(new Blob(["%PDF-1.4\n"], { type: "application/pdf" }), {
+          new Response("%PDF-1.4\n", {
             status: 200,
             headers: { "Content-Type": "application/pdf" },
           }),
