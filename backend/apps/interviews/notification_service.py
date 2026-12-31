@@ -1,7 +1,9 @@
 import logging
 
 from django.conf import settings
+from django.core.exceptions import ValidationError
 from django.core.mail import send_mail
+from django.core.validators import validate_email
 from django.db import transaction
 from django.template.loader import render_to_string
 
@@ -16,6 +18,11 @@ def _send_optional_email(*, recipient, title, message, interview=None, is_remind
     if not (getattr(settings, "EMAIL_HOST", "") and getattr(recipient, "email", "")):
         return False
     if is_reminder and not getattr(recipient, "email_reminders_enabled", True):
+        return False
+    try:
+        validate_email(recipient.email)
+    except ValidationError:
+        logger.warning("Skipping email notification: invalid recipient email for user %s", recipient.pk)
         return False
     context = {
         "recipient_name": recipient.get_full_name() or recipient.username,

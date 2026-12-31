@@ -84,9 +84,63 @@ jobs:
           VITE_API_BASE_URL: /api
         run: npm run build
 
+  validate-postgres-concurrency:
+    name: Validate PostgreSQL Concurrency Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: smarthire_ci
+          POSTGRES_USER: smarthire_ci_user
+          POSTGRES_PASSWORD: ci_only_password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U smarthire_ci_user -d smarthire_ci"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=5
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.13
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+
+      - name: Install system libraries for OpenCV/PyAV
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libgl1 libglib2.0-0 libgomp1 libegl1 libgles2 libice6 libsm6
+
+      - name: Install backend dependencies
+        run: pip install -r backend/requirements.txt
+
+      - name: Run PostgreSQL migrations & concurrency tests
+        working-directory: backend
+        env:
+          SECRET_KEY: ci-only-secret-key-not-for-production
+          DEBUG: "False"
+          ALLOWED_HOSTS: localhost,127.0.0.1,testserver
+          DB_NAME: smarthire_ci
+          DB_USER: smarthire_ci_user
+          DB_PASSWORD: ci_only_password
+          DB_HOST: 127.0.0.1
+          DB_PORT: "5432"
+          AI_DETERMINISTIC_FALLBACK: "True"
+          SPEECH_TRANSCRIPTION_PROVIDER: local
+        run: |
+          python manage.py migrate --noinput
+          python manage.py test apps.interviews.tests.NotificationPostgresConcurrencyTests --verbosity=2
+
   deploy:
     name: Deploy SmartHire AI to EC2
-    needs: [validate-backend, validate-frontend]
+    needs: [validate-backend, validate-frontend, validate-postgres-concurrency]
     runs-on: ubuntu-latest
     timeout-minutes: 25
 

@@ -1,11 +1,14 @@
 import json
+import os
 from pathlib import Path
 import tempfile
+import unittest
 from unittest.mock import Mock, patch
 
 from django.contrib.auth import get_user_model
 from django.core.files.uploadedfile import SimpleUploadedFile
-from django.test import TestCase, override_settings
+from django.db import connection
+from django.test import TestCase, TransactionTestCase, override_settings
 from google.genai.errors import APIError
 from httpx import ReadTimeout
 from rest_framework.test import APIClient
@@ -3694,6 +3697,389 @@ class NotificationSystemTests(TestCase):
                 interview=abandoned_iv,
                 title__startswith="Upcoming interview reminder:",
             ).exists()
+        )
+
+    def test_smtp_settings_and_tls_ssl_conflict_validation(self):
+        import subprocess
+        import sys
+        from django.conf import settings
+
+        self.assertTrue(hasattr(settings, "EMAIL_BACKEND"))
+        self.assertTrue(hasattr(settings, "EMAIL_PORT"))
+        self.assertTrue(hasattr(settings, "EMAIL_USE_TLS"))
+        self.assertTrue(hasattr(settings, "EMAIL_USE_SSL"))
+        self.assertTrue(hasattr(settings, "EMAIL_TIMEOUT"))
+        self.assertTrue(hasattr(settings, "DEFAULT_FROM_EMAIL"))
+
+        env = os.environ.copy()
+        env["EMAIL_USE_TLS"] = "True"
+        env["EMAIL_USE_SSL"] = "True"
+        env["SECRET_KEY"] = "test-only-secret"
+        proc = subprocess.run(
+            [sys.executable, "-c", "import config.settings"],
+            cwd=str(settings.BASE_DIR),
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("ImproperlyConfigured", proc.stderr)
+
+    def test_email_template_rendering_locmem_delivery_and_dedup(self):
+        from django.core import mail
+        from .models import Interview, InterviewAssessment
+        from .notification_service import notify_assessment_ready, notify_interview_completed
+
+        iv = Interview.objects.create(
+            candidate=self.candidate,
+            target_role="Backend Engineer",
+            interview_type=Interview.InterviewType.TECHNICAL,
+            difficulty=Interview.Difficulty.MEDIUM,
+            status=Interview.Status.COMPLETED,
+            total_questions=1,
+        )
+        assessment = InterviewAssessment.objects.create(
+            interview=iv,
+            communication_score=85,
+            confidence_score=80,
+            technical_score=88,
+            professionalism_score=90,
+            overall_score=85.4,
+            rating="Good",
+        )
+
+        with override_settings(
+            EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend",
+            EMAIL_HOST="smtp.example.com",
+            DEFAULT_FROM_EMAIL="noreply@smarthire.local",
+        ):
+            mail.outbox.clear()
+            notify_interview_completed(iv)
+            notify_interview_completed(iv)
+            notify_assessment_ready(iv, assessment)
+
+        self.assertEqual(len(mail.outbox), 4)
+        cand_msg = mail.outbox[0]
+        self.assertEqual(cand_msg.from_email, "noreply@smarthire.local")
+        self.assertEqual(cand_msg.to, [self.candidate.email])
+        self.assertIn("[SmartHire AI]", cand_msg.subject)
+        self.assertIn("Backend Engineer", cand_msg.body)
+        self.assertEqual(len(cand_msg.alternatives), 1)
+        self.assertEqual(cand_msg.alternatives[0][1], "text/html")
+        self.assertIn("SmartHire AI", cand_msg.alternatives[0][0])
+        self.assertNotIn("PASSWORD", cand_msg.body.upper())
+
+    def test_smtp_failure_invalid_recipient_and_missing_host_isolation(self):
+        import smtplib
+        from django.core import mail
+        from .models import Notification
+        from .notification_service import create_notification
+
+        with override_settings(
+            EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend",
+            EMAIL_HOST="",
+        ):
+            mail.outbox.clear()
+            n1 = create_notification(
+                recipient=self.candidate,
+                title="No SMTP configured",
+                message="In-app still created.",
+            )
+            self.assertTrue(Notification.objects.filter(pk=n1.pk).exists())
+            self.assertEqual(len(mail.outbox), 0)
+
+        bad_user = User.objects.create_user(
+            username="bad_email_user",
+            email="not-an-email",
+            password="StrongPassword123!",
+            role=User.Role.CANDIDATE,
+        )
+        with override_settings(
+            EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend",
+            EMAIL_HOST="smtp.example.com",
+        ):
+            mail.outbox.clear()
+            n2 = create_notification(
+                recipient=bad_user,
+                title="Invalid email test",
+                message="In-app still created.",
+            )
+            self.assertTrue(Notification.objects.filter(pk=n2.pk).exists())
+            self.assertEqual(len(mail.outbox), 0)
+
+        for exc in (
+            smtplib.SMTPAuthenticationError(535, b"Auth failed"),
+            smtplib.SMTPConnectError(421, b"Connection refused"),
+        ):
+            with (
+                override_settings(EMAIL_HOST="smtp.example.com"),
+                patch("apps.interviews.notification_service.send_mail", side_effect=exc),
+            ):
+                n3 = create_notification(
+                    recipient=self.candidate,
+                    title="SMTP error isolation",
+                    message="Still persisted.",
+                )
+                self.assertTrue(Notification.objects.filter(pk=n3.pk).exists())
+
+
+@unittest.skipUnless(
+    connection.vendor == "postgresql",
+    "PostgreSQL concurrency tests require a live PostgreSQL database.",
+)
+class NotificationPostgresConcurrencyTests(TransactionTestCase):
+    """Genuine multi-threaded PostgreSQL concurrency & row-lock tests."""
+
+    def setUp(self):
+        self.candidate = User.objects.create_user(
+            username="pg_cand",
+            email="pg_cand@example.com",
+            password="StrongPassword123!",
+            role=User.Role.CANDIDATE,
+        )
+        self.recruiter = User.objects.create_user(
+            username="pg_rec",
+            email="pg_rec@example.com",
+            password="StrongPassword123!",
+            role=User.Role.RECRUITER,
+        )
+        self.interview = Interview.objects.create(
+            candidate=self.candidate,
+            target_role="Systems Engineer",
+            interview_type=Interview.InterviewType.TECHNICAL,
+            difficulty=Interview.Difficulty.MEDIUM,
+            status=Interview.Status.CREATED,
+            total_questions=1,
+        )
+
+    def _run_concurrent(self, fns):
+        import threading
+        from django.db import close_old_connections
+
+        barrier = threading.Barrier(len(fns), timeout=10)
+        errors = []
+        results = [None] * len(fns)
+
+        def runner(idx, fn):
+            close_old_connections()
+            try:
+                barrier.wait()
+                results[idx] = fn()
+            except Exception as exc:
+                errors.append(exc)
+            finally:
+                close_old_connections()
+
+        threads = [
+            threading.Thread(target=runner, args=(i, fn))
+            for i, fn in enumerate(fns)
+        ]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(timeout=15)
+            self.assertFalse(t.is_alive(), "Concurrent worker thread timed out")
+        self.assertEqual(errors, [])
+        return results
+
+    def test_concurrent_same_notification_deduplicated(self):
+        from .models import Notification
+        from .notification_service import create_notification
+
+        def create_same():
+            return create_notification(
+                recipient=self.candidate,
+                interview=self.interview,
+                category=Notification.Category.ASSESSMENT,
+                title="Concurrent Assessment Ready",
+                message="Done.",
+                deduplicate=True,
+                dedup_key="Concurrent Assessment Ready",
+            )
+
+        self._run_concurrent([create_same, create_same])
+        self.assertEqual(
+            Notification.objects.filter(
+                recipient=self.candidate,
+                interview=self.interview,
+                title__startswith="Concurrent Assessment Ready",
+            ).count(),
+            1,
+        )
+
+    def test_concurrent_interview_completed_triggers(self):
+        from .models import Notification
+        from .notification_service import notify_interview_completed
+
+        self._run_concurrent([
+            lambda: notify_interview_completed(self.interview),
+            lambda: notify_interview_completed(self.interview),
+        ])
+        self.assertEqual(
+            Notification.objects.filter(
+                recipient=self.candidate,
+                interview=self.interview,
+                title__startswith="Interview completed:",
+            ).count(),
+            1,
+        )
+        self.assertEqual(
+            Notification.objects.filter(
+                recipient=self.recruiter,
+                interview=self.interview,
+                title__startswith="Candidate completed interview:",
+            ).count(),
+            1,
+        )
+
+    def test_concurrent_celery_reminder_execution(self):
+        from datetime import timedelta
+        from django.utils import timezone
+        from .models import Notification
+        from .tasks import send_upcoming_interview_reminders
+
+        self.interview.scheduled_at = timezone.now() + timedelta(hours=3)
+        self.interview.save(update_fields=["scheduled_at"])
+
+        results = self._run_concurrent([
+            send_upcoming_interview_reminders,
+            send_upcoming_interview_reminders,
+        ])
+        self.assertEqual(sum(r["reminders_created"] for r in results), 1)
+        self.assertEqual(
+            Notification.objects.filter(
+                recipient=self.candidate,
+                interview=self.interview,
+                title__startswith="Upcoming interview reminder:",
+            ).count(),
+            1,
+        )
+
+    def test_parent_interview_row_lock_serializes_concurrent_writer(self):
+        import threading
+        import time
+        from django.db import close_old_connections, transaction
+        from .models import Notification
+        from .notification_service import create_notification
+
+        locked = threading.Event()
+        errors = []
+        writer_elapsed = []
+
+        def holder():
+            close_old_connections()
+            try:
+                with transaction.atomic():
+                    Interview.objects.select_for_update().get(pk=self.interview.pk)
+                    locked.set()
+                    time.sleep(0.25)
+            except Exception as exc:
+                errors.append(exc)
+            finally:
+                close_old_connections()
+
+        def writer():
+            close_old_connections()
+            try:
+                self.assertTrue(locked.wait(timeout=5))
+                t0 = time.monotonic()
+                create_notification(
+                    recipient=self.candidate,
+                    interview=self.interview,
+                    title="Locked write",
+                    message="Serialized by parent row lock.",
+                    deduplicate=True,
+                )
+                writer_elapsed.append(time.monotonic() - t0)
+            except Exception as exc:
+                errors.append(exc)
+            finally:
+                close_old_connections()
+
+        t1 = threading.Thread(target=holder)
+        t2 = threading.Thread(target=writer)
+        t1.start()
+        t2.start()
+        t1.join(timeout=10)
+        t2.join(timeout=10)
+        self.assertEqual(errors, [])
+        self.assertEqual(len(writer_elapsed), 1)
+        self.assertGreaterEqual(writer_elapsed[0], 0.15)
+        self.assertEqual(
+            Notification.objects.filter(
+                recipient=self.candidate,
+                interview=self.interview,
+                title="Locked write",
+            ).count(),
+            1,
+        )
+
+    def test_transaction_rollback_does_not_persist_or_block(self):
+        from django.db import transaction
+        from .models import Notification
+        from .notification_service import create_notification
+
+        with self.assertRaises(RuntimeError):
+            with transaction.atomic():
+                create_notification(
+                    recipient=self.candidate,
+                    interview=self.interview,
+                    title="Rollback test",
+                    message="Should roll back.",
+                    deduplicate=True,
+                )
+                raise RuntimeError("Simulated rollback")
+
+        self.assertFalse(
+            Notification.objects.filter(
+                recipient=self.candidate,
+                interview=self.interview,
+                title="Rollback test",
+            ).exists()
+        )
+        create_notification(
+            recipient=self.candidate,
+            interview=self.interview,
+            title="Rollback test",
+            message="Committed after rollback.",
+            deduplicate=True,
+        )
+        self.assertEqual(
+            Notification.objects.filter(
+                recipient=self.candidate,
+                interview=self.interview,
+                title="Rollback test",
+            ).count(),
+            1,
+        )
+
+    def test_different_recipients_receive_independent_notifications(self):
+        from .models import Notification
+        from .notification_service import create_notification
+
+        self._run_concurrent([
+            lambda: create_notification(
+                recipient=self.candidate,
+                interview=self.interview,
+                title="Shared event",
+                message="For candidate.",
+                deduplicate=True,
+            ),
+            lambda: create_notification(
+                recipient=self.recruiter,
+                interview=self.interview,
+                title="Shared event",
+                message="For recruiter.",
+                deduplicate=True,
+            ),
+        ])
+        self.assertEqual(
+            Notification.objects.filter(
+                interview=self.interview,
+                title="Shared event",
+            ).count(),
+            2,
         )
 
 
