@@ -31,8 +31,9 @@ SmartHire AI is a full-stack interview preparation and candidate evaluation plat
 
 ### 6. Weighted Assessment, Analytics & Reporting (Milestone 3)
 - **Weighted Assessment Engine:** Computes overall scores using `0.30 × Communication + 0.25 × Confidence + 0.30 × Technical + 0.15 × Professionalism` (`GET /api/interviews/<id>/assessment/`) along with pipeline stage status (`GET /api/interviews/<id>/status/`).
-- **Candidate Analytics & Notifications:** Score trends and breakdown via `GET /api/interviews/analytics/`, plus in-app notifications (`/api/interviews/notifications/`, optional SMTP via `EMAIL_HOST`).
-- **Downloadable Reports:** Export interview evaluation reports as HTML or JSON (`GET /api/interviews/<id>/report/?format=json`).
+- **Candidate Analytics & Notification Centre:** Score trends and breakdown via `GET /api/interviews/analytics/`, plus a full in-app Notification Centre (bell badge, dropdown, notification history, mark-read/mark-all-read/dismiss), optional SMTP email delivery (`EMAIL_HOST`), user email-reminder preferences (`/api/interviews/notifications/preferences/`), and Celery Beat scheduled reminders (`send_upcoming_interview_reminders`, `send_pending_assessment_reminders`).
+- **Optional Interview Scheduling:** Candidates can optionally schedule interviews for a future date/time (`scheduled_at`, validated and normalized to UTC) with scheduled timestamps shown in Candidate and Recruiter dashboards and integrated with upcoming interview reminders.
+- **Downloadable Reports:** Export interview evaluation reports as HTML, JSON, or PDF (`GET /api/interviews/<id>/report/?format=pdf`).
 - **Recruiter & Admin Tools:**
   - **Recruiter:** Candidate comparison, interview template CRUD (`/api/interviews/templates/`), and session monitoring (`/api/interviews/recruiter/...`).
   - **Admin:** User/role management (`/api/auth/admin/users/`), platform overview, global settings, and activity logs (`/api/interviews/admin/...`).
@@ -178,9 +179,9 @@ All paths are prefixed with `/api`. Authenticated endpoints require `Authorizati
 | `GET`, `POST` | `/interviews/<id>/behavioral/` | Retrieve or store behavioral/live framing metrics |
 | `GET` | `/interviews/<id>/assessment/` | Weighted assessment, feedback & pipeline stages |
 | `GET` | `/interviews/<id>/status/` | Check interview processing status |
-| `GET` | `/interviews/<id>/report/` | Download HTML report (`?format=json` for JSON) |
+| `GET` | `/interviews/<id>/report/` | Download HTML, JSON, or PDF report (`?format=json` / `?format=pdf`) |
 | `GET` | `/interviews/analytics/` | Candidate dashboard analytics & score trends |
-| `GET`, `POST` | `/interviews/notifications/`, `/interviews/notifications/read/` | In-app notifications |
+| `GET`, `POST`, `DELETE` | `/interviews/notifications/`, `/interviews/notifications/unread-count/`, `/interviews/notifications/read/`, `/interviews/notifications/preferences/` | In-app notifications, unread counts, mark-read/dismiss, and email reminder preferences |
 | `GET`, `POST` | `/interviews/domains/`, `/interviews/templates/` | Technical domains & interview templates |
 | `GET` | `/interviews/recruiter/candidates/`, `/interviews/recruiter/sessions/` | Recruiter candidate & session views |
 | `GET`, `PATCH` | `/interviews/admin/overview/`, `/interviews/admin/settings/`, `/interviews/admin/activity/` | Admin overview, settings & activity logs |

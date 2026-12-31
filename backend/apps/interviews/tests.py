@@ -3015,5 +3015,687 @@ class AutomatedAssessmentPipelineTests(TestCase):
         self.assertEqual(tr2.text, "Valid previous transcript about Redis caching.")
 
 
+class NotificationSystemTests(TestCase):
+    """Tests for Phase 2A Notification APIs, triggers, deduplication, and ownership."""
+
+    def setUp(self):
+        self.client = APIClient()
+        self.candidate = User.objects.create_user(
+            username="notif_cand",
+            email="notif_cand@example.com",
+            password="StrongPassword123!",
+            role=User.Role.CANDIDATE,
+        )
+        self.other_candidate = User.objects.create_user(
+            username="notif_other",
+            email="notif_other@example.com",
+            password="StrongPassword123!",
+            role=User.Role.CANDIDATE,
+        )
+        self.recruiter = User.objects.create_user(
+            username="notif_recruiter",
+            email="notif_recruiter@example.com",
+            password="StrongPassword123!",
+            role=User.Role.RECRUITER,
+        )
+        self.admin = User.objects.create_user(
+            username="notif_admin",
+            email="notif_admin@example.com",
+            password="StrongPassword123!",
+            role=User.Role.ADMIN,
+        )
+
+    def test_notification_listing_unread_count_mark_read_mark_all_and_dismiss(self):
+        from .models import Notification
+
+        n1 = Notification.objects.create(
+            recipient=self.candidate,
+            title="First alert",
+            message="First message",
+        )
+        n2 = Notification.objects.create(
+            recipient=self.candidate,
+            title="Second alert",
+            message="Second message",
+        )
+
+        # Unauthenticated rejected
+        self.assertEqual(self.client.get("/api/interviews/notifications/").status_code, 401)
+        self.assertEqual(self.client.get("/api/interviews/notifications/unread-count/").status_code, 401)
+        self.assertEqual(self.client.post("/api/interviews/notifications/read/", {}, format="json").status_code, 401)
+        self.assertEqual(self.client.delete(f"/api/interviews/notifications/{n1.id}/").status_code, 401)
+
+        self.client.force_authenticate(self.candidate)
+        list_res = self.client.get("/api/interviews/notifications/")
+        self.assertEqual(list_res.status_code, 200)
+        self.assertEqual(len(list_res.data), 2)
+
+        count_res = self.client.get("/api/interviews/notifications/unread-count/")
+        self.assertEqual(count_res.status_code, 200)
+        self.assertEqual(count_res.data["unread_count"], 2)
+
+        # Mark one as read
+        one_res = self.client.post(
+            "/api/interviews/notifications/read/",
+            {"notification_id": n1.id},
+            format="json",
+        )
+        self.assertEqual(one_res.status_code, 200)
+        self.assertEqual(one_res.data["marked_read"], 1)
+        self.assertEqual(
+            self.client.get("/api/interviews/notifications/unread-count/").data["unread_count"],
+            1,
+        )
+
+        # Mark all remaining as read
+        all_res = self.client.post("/api/interviews/notifications/read/", {}, format="json")
+        self.assertEqual(all_res.status_code, 200)
+        self.assertEqual(all_res.data["marked_read"], 1)
+        self.assertEqual(
+            self.client.get("/api/interviews/notifications/unread-count/").data["unread_count"],
+            0,
+        )
+
+        # Dismiss one notification
+        del_res = self.client.delete(f"/api/interviews/notifications/{n1.id}/")
+        self.assertEqual(del_res.status_code, 200)
+        self.assertTrue(del_res.data["deleted"])
+        self.assertEqual(len(self.client.get("/api/interviews/notifications/").data), 1)
+        self.assertFalse(Notification.objects.filter(pk=n1.id).exists())
+        self.assertTrue(Notification.objects.filter(pk=n2.id).exists())
+
+    def test_notification_user_ownership_and_role_permissions(self):
+        from .models import Notification
+
+        cand_note = Notification.objects.create(
+            recipient=self.candidate,
+            title="Private candidate alert",
+            message="Secret",
+        )
+        rec_note = Notification.objects.create(
+            recipient=self.recruiter,
+            title="Recruiter alert",
+            message="For recruiter",
+        )
+
+        self.client.force_authenticate(self.other_candidate)
+        self.assertEqual(len(self.client.get("/api/interviews/notifications/").data), 0)
+        self.assertEqual(
+            self.client.post(
+                "/api/interviews/notifications/read/",
+                {"notification_id": cand_note.id},
+                format="json",
+            ).status_code,
+            404,
+        )
+        self.assertEqual(
+            self.client.delete(f"/api/interviews/notifications/{cand_note.id}/").status_code,
+            404,
+        )
+        cand_note.refresh_from_db()
+        self.assertFalse(cand_note.is_read)
+
+        # Recruiter accesses only own notifications
+        self.client.force_authenticate(self.recruiter)
+        rec_list = self.client.get("/api/interviews/notifications/")
+        self.assertEqual(rec_list.status_code, 200)
+        self.assertEqual([n["id"] for n in rec_list.data], [rec_note.id])
+        self.assertEqual(
+            self.client.delete(f"/api/interviews/notifications/{cand_note.id}/").status_code,
+            404,
+        )
+
+    def test_interview_completion_and_assessment_ready_triggers_with_dedup(self):
+        from .assessment_service import recompute_assessment
+        from .models import Notification, TaskStatus
+        from .notification_service import notify_interview_completed
+
+        interview = Interview.objects.create(
+            candidate=self.candidate,
+            target_role="Backend Engineer",
+            interview_type=Interview.InterviewType.TECHNICAL,
+            difficulty=Interview.Difficulty.MEDIUM,
+            status=Interview.Status.IN_PROGRESS,
+            total_questions=1,
+            current_question=0,
+        )
+        q = interview.questions.create(
+            question_text="Explain PostgreSQL indexing.",
+            category="Databases",
+            topic="PostgreSQL",
+            order=1,
+        )
+
+        # Pending background task suppresses premature assessment-ready notification
+        pending_task = TaskStatus.objects.create(
+            interview=interview,
+            task_id="pending-task-1",
+            task_type=TaskStatus.TaskType.TRANSCRIPTION,
+            status=TaskStatus.State.PENDING,
+        )
+
+        self.client.force_authenticate(self.candidate)
+        ans_res = self.client.post(
+            f"/api/interviews/questions/{q.id}/answer/",
+            {"answer_text": "B-tree indexes speed up equality and range lookups."},
+            format="json",
+        )
+        self.assertEqual(ans_res.status_code, 201)
+        interview.refresh_from_db()
+        self.assertEqual(interview.status, Interview.Status.COMPLETED)
+
+        # Candidate + recruiter both notified on completion
+        self.assertEqual(
+            Notification.objects.filter(recipient=self.candidate, interview=interview, category=Notification.Category.INTERVIEW).count(),
+            1,
+        )
+        self.assertEqual(
+            Notification.objects.filter(recipient=self.recruiter, interview=interview, category=Notification.Category.INTERVIEW).count(),
+            1,
+        )
+
+        # Re-triggering completion notification does not duplicate
+        notify_interview_completed(interview)
+        self.assertEqual(
+            Notification.objects.filter(recipient=self.candidate, interview=interview, category=Notification.Category.INTERVIEW).count(),
+            1,
+        )
+
+        recompute_assessment(interview)
+        self.assertEqual(
+            Notification.objects.filter(recipient=self.candidate, interview=interview, category=Notification.Category.ASSESSMENT).count(),
+            0,
+        )
+
+        # Completing tasks fires assessment-ready notification once (and retries do not duplicate)
+        pending_task.status = TaskStatus.State.COMPLETED
+        pending_task.save(update_fields=["status"])
+        recompute_assessment(interview)
+        recompute_assessment(interview)
+        self.assertEqual(
+            Notification.objects.filter(recipient=self.candidate, interview=interview, category=Notification.Category.ASSESSMENT).count(),
+            1,
+        )
+        self.assertEqual(
+            Notification.objects.filter(recipient=self.recruiter, interview=interview, category=Notification.Category.ASSESSMENT).count(),
+            1,
+        )
+
+    def test_admin_event_notifications_and_email_failure_handling(self):
+        from unittest.mock import patch
+        from .models import Notification
+        from .notification_service import create_notification
+
+        self.client.force_authenticate(self.admin)
+        create_res = self.client.post(
+            "/api/auth/admin/users/",
+            {
+                "username": "new_recruiter_notif",
+                "email": "new_recruiter_notif@example.com",
+                "password": "StrongPassword123!",
+            },
+            format="json",
+        )
+        self.assertEqual(create_res.status_code, 201)
+
+        settings_res = self.client.patch(
+            "/api/interviews/admin/settings/",
+            {"default_question_count": 4},
+            format="json",
+        )
+        self.assertEqual(settings_res.status_code, 200)
+
+        admin_alerts = Notification.objects.filter(
+            recipient=self.admin,
+            category=Notification.Category.ALERT,
+        )
+        self.assertEqual(admin_alerts.count(), 2)
+
+        # Email delivery failure never crashes notification creation
+        with (
+            override_settings(EMAIL_HOST="smtp.example.com"),
+            patch("apps.interviews.notification_service.send_mail", side_effect=RuntimeError("SMTP down")),
+        ):
+            note = create_notification(
+                recipient=self.candidate,
+                title="Resilient notification",
+                message="Saved even if SMTP fails.",
+            )
+        self.assertTrue(Notification.objects.filter(pk=note.pk).exists())
+
+    def test_notification_failures_do_not_interrupt_interview_or_settings(self):
+        from unittest.mock import patch
+        from .models import PlatformSettings
+
+        interview = Interview.objects.create(
+            candidate=self.candidate,
+            target_role="Backend Engineer",
+            interview_type=Interview.InterviewType.TECHNICAL,
+            difficulty=Interview.Difficulty.MEDIUM,
+            status=Interview.Status.IN_PROGRESS,
+            total_questions=1,
+            current_question=0,
+        )
+        q = interview.questions.create(
+            question_text="Explain database transactions.",
+            category="Databases",
+            topic="SQL",
+            order=1,
+        )
+
+        self.client.force_authenticate(self.candidate)
+        with patch(
+            "apps.interviews.views.notify_interview_completed",
+            side_effect=RuntimeError("Notification DB failure"),
+        ):
+            ans_res = self.client.post(
+                f"/api/interviews/questions/{q.id}/answer/",
+                {"answer_text": "Transactions guarantee ACID properties."},
+                format="json",
+            )
+        self.assertEqual(ans_res.status_code, 201)
+        interview.refresh_from_db()
+        self.assertEqual(interview.status, Interview.Status.COMPLETED)
+
+        self.client.force_authenticate(self.admin)
+        with patch(
+            "apps.interviews.views.notify_admin_event",
+            side_effect=RuntimeError("Admin notification failure"),
+        ):
+            settings_res = self.client.patch(
+                "/api/interviews/admin/settings/",
+                {"default_question_count": 6},
+                format="json",
+            )
+        self.assertEqual(settings_res.status_code, 200)
+        self.assertEqual(PlatformSettings.get_solo().default_question_count, 6)
+
+    def test_deduplicate_evaluates_select_for_update_lock_when_interview_present(self):
+        from unittest.mock import patch
+        from .models import Notification
+        from .notification_service import create_notification
+
+        interview = Interview.objects.create(
+            candidate=self.candidate,
+            target_role="Backend Engineer",
+            interview_type=Interview.InterviewType.TECHNICAL,
+            status=Interview.Status.COMPLETED,
+        )
+        with patch.object(
+            Interview.objects,
+            "select_for_update",
+            wraps=Interview.objects.select_for_update,
+        ) as lock_spy:
+            first = create_notification(
+                recipient=self.candidate,
+                interview=interview,
+                category=Notification.Category.ASSESSMENT,
+                title="Assessment results ready: Backend Engineer",
+                message="Score ready.",
+                deduplicate=True,
+                dedup_key="Assessment results ready:",
+            )
+            second = create_notification(
+                recipient=self.candidate,
+                interview=interview,
+                category=Notification.Category.ASSESSMENT,
+                title="Assessment results ready: Backend Engineer",
+                message="Score ready.",
+                deduplicate=True,
+                dedup_key="Assessment results ready:",
+            )
+        self.assertEqual(lock_spy.call_count, 2)
+        self.assertEqual(first.pk, second.pk)
+
+        # Notifications without an interview still deduplicate without locking Interview
+        with patch.object(
+            Interview.objects,
+            "select_for_update",
+            wraps=Interview.objects.select_for_update,
+        ) as no_iv_spy:
+            n1 = create_notification(
+                recipient=self.admin,
+                interview=None,
+                category=Notification.Category.ALERT,
+                title="System notice",
+                message="Details.",
+                deduplicate=True,
+            )
+            n2 = create_notification(
+                recipient=self.admin,
+                interview=None,
+                category=Notification.Category.ALERT,
+                title="System notice",
+                message="Details.",
+                deduplicate=True,
+            )
+        no_iv_spy.assert_not_called()
+        self.assertEqual(n1.pk, n2.pk)
+
+    def test_email_delivery_success_and_duplicate_email_prevention(self):
+        from unittest.mock import patch
+        from .models import Notification
+        from .notification_service import create_notification
+
+        interview = Interview.objects.create(
+            candidate=self.candidate,
+            target_role="Backend Engineer",
+            interview_type=Interview.InterviewType.TECHNICAL,
+            status=Interview.Status.COMPLETED,
+        )
+        with (
+            override_settings(EMAIL_HOST="smtp.example.com"),
+            patch("apps.interviews.notification_service.send_mail") as mock_send_mail,
+        ):
+            n1 = create_notification(
+                recipient=self.candidate,
+                interview=interview,
+                category=Notification.Category.ASSESSMENT,
+                title="Assessment results ready: Backend Engineer",
+                message="Overall score: 86.0 (Good).",
+                deduplicate=True,
+                dedup_key="Assessment results ready:",
+            )
+            # Retry/duplicate call must not send a second email
+            n2 = create_notification(
+                recipient=self.candidate,
+                interview=interview,
+                category=Notification.Category.ASSESSMENT,
+                title="Assessment results ready: Backend Engineer",
+                message="Overall score: 86.0 (Good).",
+                deduplicate=True,
+                dedup_key="Assessment results ready:",
+            )
+
+        self.assertEqual(n1.pk, n2.pk)
+        self.assertEqual(mock_send_mail.call_count, 1)
+        kwargs = mock_send_mail.call_args.kwargs
+        self.assertIn("SmartHire AI", kwargs["subject"])
+        self.assertIn("Backend Engineer", kwargs["html_message"])
+
+    def test_scheduled_upcoming_interview_reminders_exclusions_and_dedup(self):
+        from datetime import timedelta
+        from unittest.mock import patch
+        from django.utils import timezone
+        from .models import Notification
+        from .tasks import send_upcoming_interview_reminders
+
+        now = timezone.now()
+        due_iv = Interview.objects.create(
+            candidate=self.candidate,
+            target_role="Backend Engineer",
+            interview_type=Interview.InterviewType.TECHNICAL,
+            status=Interview.Status.CREATED,
+            scheduled_at=now + timedelta(hours=2),
+        )
+        # Excluded: completed, abandoned, and beyond 24h window
+        Interview.objects.create(
+            candidate=self.candidate,
+            target_role="Completed Role",
+            interview_type=Interview.InterviewType.HR,
+            status=Interview.Status.COMPLETED,
+            scheduled_at=now + timedelta(hours=2),
+        )
+        Interview.objects.create(
+            candidate=self.candidate,
+            target_role="Abandoned Role",
+            interview_type=Interview.InterviewType.HR,
+            status=Interview.Status.ABANDONED,
+            scheduled_at=now + timedelta(hours=2),
+        )
+        Interview.objects.create(
+            candidate=self.candidate,
+            target_role="Far Future Role",
+            interview_type=Interview.InterviewType.HR,
+            status=Interview.Status.CREATED,
+            scheduled_at=now + timedelta(hours=48),
+        )
+
+        with (
+            override_settings(EMAIL_HOST="smtp.example.com"),
+            patch("apps.interviews.notification_service.send_mail") as mock_send_mail,
+        ):
+            first = send_upcoming_interview_reminders()
+            second = send_upcoming_interview_reminders()
+
+        self.assertEqual(first["reminders_created"], 1)
+        self.assertEqual(second["reminders_created"], 0)
+        self.assertEqual(mock_send_mail.call_count, 1)
+        self.assertEqual(
+            Notification.objects.filter(
+                recipient=self.candidate,
+                interview=due_iv,
+                title__startswith="Upcoming interview reminder:",
+            ).count(),
+            1,
+        )
+
+    def test_scheduled_pending_assessment_reminders_exclusions_and_dedup(self):
+        from datetime import timedelta
+        from unittest.mock import patch
+        from django.utils import timezone
+        from .models import InterviewAssessment, Notification, TaskStatus
+        from .tasks import send_pending_assessment_reminders
+
+        now = timezone.now()
+        pending_iv = Interview.objects.create(
+            candidate=self.candidate,
+            target_role="Data Engineer",
+            interview_type=Interview.InterviewType.TECHNICAL,
+            status=Interview.Status.COMPLETED,
+            completed_at=now - timedelta(minutes=30),
+        )
+        TaskStatus.objects.create(
+            interview=pending_iv,
+            task_id="pending-rem-1",
+            task_type=TaskStatus.TaskType.TRANSCRIPTION,
+            status=TaskStatus.State.PENDING,
+        )
+
+        done_iv = Interview.objects.create(
+            candidate=self.candidate,
+            target_role="Completed Assessment Role",
+            interview_type=Interview.InterviewType.TECHNICAL,
+            status=Interview.Status.COMPLETED,
+            completed_at=now - timedelta(minutes=30),
+        )
+        InterviewAssessment.objects.create(
+            interview=done_iv,
+            communication_score=85,
+            confidence_score=80,
+            technical_score=88,
+            professionalism_score=90,
+            overall_score=85.4,
+            rating="Good",
+        )
+
+        with patch("apps.interviews.notification_service.send_mail"):
+            first = send_pending_assessment_reminders()
+            second = send_pending_assessment_reminders()
+
+        self.assertEqual(first["reminders_created"], 1)
+        self.assertEqual(second["reminders_created"], 0)
+        self.assertTrue(
+            Notification.objects.filter(
+                recipient=self.candidate,
+                interview=pending_iv,
+                title__startswith="Pending assessment reminder:",
+            ).exists()
+        )
+        self.assertFalse(
+            Notification.objects.filter(
+                recipient=self.candidate,
+                interview=done_iv,
+                title__startswith="Pending assessment reminder:",
+            ).exists()
+        )
+
+    def test_notification_preferences_and_celery_beat_schedule(self):
+        from unittest.mock import patch
+        from config.celery import app as celery_app
+        from .models import Notification
+        from .notification_service import create_notification
+
+        self.assertIn("send-upcoming-interview-reminders", celery_app.conf.beat_schedule)
+        self.assertIn("send-pending-assessment-reminders", celery_app.conf.beat_schedule)
+
+        self.client.force_authenticate(self.candidate)
+        get_res = self.client.get("/api/interviews/notifications/preferences/")
+        self.assertEqual(get_res.status_code, 200)
+        self.assertTrue(get_res.data["email_reminders_enabled"])
+
+        patch_res = self.client.patch(
+            "/api/interviews/notifications/preferences/",
+            {"email_reminders_enabled": False},
+            format="json",
+        )
+        self.assertEqual(patch_res.status_code, 200)
+        self.assertFalse(patch_res.data["email_reminders_enabled"])
+        self.candidate.refresh_from_db()
+        self.assertFalse(self.candidate.email_reminders_enabled)
+
+        # Reminder still creates in-app notification, but skips email when opted out
+        with (
+            override_settings(EMAIL_HOST="smtp.example.com"),
+            patch("apps.interviews.notification_service.send_mail") as mock_send_mail,
+        ):
+            note = create_notification(
+                recipient=self.candidate,
+                category=Notification.Category.INTERVIEW,
+                title="Upcoming interview reminder: Backend",
+                message="Starts soon.",
+                is_reminder=True,
+            )
+        self.assertTrue(Notification.objects.filter(pk=note.pk).exists())
+        mock_send_mail.assert_not_called()
+
+    def test_generate_interview_with_optional_schedule_and_reminder(self):
+        from datetime import datetime, timedelta, timezone as dt_timezone
+        from unittest.mock import patch
+        from django.utils import timezone
+        from .models import Interview, Notification
+        from .tasks import send_upcoming_interview_reminders
+
+        self.client.force_authenticate(self.candidate)
+
+        # 1. Past scheduled_at is rejected with 400
+        past_iso = (timezone.now() - timedelta(hours=2)).isoformat()
+        past_res = self.client.post(
+            "/api/interviews/generate/",
+            {
+                "target_role": "Backend Engineer",
+                "interview_type": Interview.InterviewType.TECHNICAL,
+                "difficulty": Interview.Difficulty.MEDIUM,
+                "total_questions": 2,
+                "scheduled_at": past_iso,
+            },
+            format="json",
+        )
+        self.assertEqual(past_res.status_code, 400)
+        self.assertIn("scheduled_at", past_res.data)
+
+        # 2. Invalid scheduled_at string is rejected with 400
+        invalid_res = self.client.post(
+            "/api/interviews/generate/",
+            {
+                "target_role": "Backend Engineer",
+                "interview_type": Interview.InterviewType.TECHNICAL,
+                "difficulty": Interview.Difficulty.MEDIUM,
+                "total_questions": 2,
+                "scheduled_at": "not-a-valid-datetime",
+            },
+            format="json",
+        )
+        self.assertEqual(invalid_res.status_code, 400)
+        self.assertIn("scheduled_at", invalid_res.data)
+
+        # 3. Unscheduled interview preserves scheduled_at=None
+        unscheduled_res = self.client.post(
+            "/api/interviews/generate/",
+            {
+                "target_role": "QA Engineer",
+                "interview_type": Interview.InterviewType.TECHNICAL,
+                "difficulty": Interview.Difficulty.EASY,
+                "total_questions": 2,
+            },
+            format="json",
+        )
+        self.assertEqual(unscheduled_res.status_code, 201)
+        self.assertIsNone(unscheduled_res.data["scheduled_at"])
+
+        # 4. Future scheduled_at with non-UTC offset is persisted in UTC
+        ist_tz = dt_timezone(timedelta(hours=5, minutes=30))
+        future_utc = timezone.now() + timedelta(hours=4)
+        future_ist = future_utc.astimezone(ist_tz).replace(microsecond=0)
+        scheduled_res = self.client.post(
+            "/api/interviews/generate/",
+            {
+                "target_role": "Platform Engineer",
+                "interview_type": Interview.InterviewType.TECHNICAL,
+                "difficulty": Interview.Difficulty.MEDIUM,
+                "total_questions": 2,
+                "scheduled_at": future_ist.isoformat(),
+            },
+            format="json",
+        )
+        self.assertEqual(scheduled_res.status_code, 201)
+        self.assertIsNotNone(scheduled_res.data["scheduled_at"])
+        iv = Interview.objects.get(pk=scheduled_res.data["id"])
+        self.assertEqual(iv.scheduled_at, future_ist.astimezone(dt_timezone.utc))
+
+        # Recruiter session monitor also includes scheduled_at
+        self.client.force_authenticate(self.recruiter)
+        rec_res = self.client.get("/api/interviews/recruiter/sessions/")
+        self.assertEqual(rec_res.status_code, 200)
+        matched = next(item for item in rec_res.data if item["id"] == iv.id)
+        self.assertIsNotNone(matched["scheduled_at"])
+
+        # 5. Completed/abandoned scheduled interviews are excluded from reminders, while CREATED is reminded
+        completed_iv = Interview.objects.create(
+            candidate=self.candidate,
+            target_role="Done Role",
+            interview_type=Interview.InterviewType.HR,
+            difficulty=Interview.Difficulty.EASY,
+            status=Interview.Status.COMPLETED,
+            total_questions=1,
+            scheduled_at=future_utc,
+        )
+        abandoned_iv = Interview.objects.create(
+            candidate=self.candidate,
+            target_role="Abandoned Role",
+            interview_type=Interview.InterviewType.HR,
+            difficulty=Interview.Difficulty.EASY,
+            status=Interview.Status.ABANDONED,
+            total_questions=1,
+            scheduled_at=future_utc,
+        )
+
+        with patch("apps.interviews.notification_service.send_mail"):
+            reminder_result = send_upcoming_interview_reminders()
+
+        self.assertEqual(reminder_result["reminders_created"], 1)
+        self.assertTrue(
+            Notification.objects.filter(
+                recipient=self.candidate,
+                interview=iv,
+                title__startswith="Upcoming interview reminder:",
+            ).exists()
+        )
+        self.assertFalse(
+            Notification.objects.filter(
+                recipient=self.candidate,
+                interview=completed_iv,
+                title__startswith="Upcoming interview reminder:",
+            ).exists()
+        )
+        self.assertFalse(
+            Notification.objects.filter(
+                recipient=self.candidate,
+                interview=abandoned_iv,
+                title__startswith="Upcoming interview reminder:",
+            ).exists()
+        )
+
+
 
 

@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   act,
   cleanup,
+  fireEvent,
   render,
   screen,
   waitFor,
@@ -1754,6 +1755,107 @@ describe("candidate milestone two workflow", () => {
       expect(
         await screen.findByText("PDF report download failed with status 403."),
       ).toBeInTheDocument();
+    } finally {
+      globalThis.fetch = prevFetch;
+    }
+  });
+
+  it("candidate can schedule an interview, sees past-date validation, and sees scheduled time", async () => {
+    const user = userEvent.setup();
+    const generatePayloads = [];
+    const createdInterview = {
+      id: 901,
+      target_role: "Platform Engineer",
+      interview_type: "TECHNICAL",
+      difficulty: "MEDIUM",
+      status: "CREATED",
+      current_question: 0,
+      total_questions: 3,
+      scheduled_at: "2099-06-15T14:30:00.000Z",
+      generation_source: "local-fallback",
+    };
+    const prevFetch = globalThis.fetch;
+    globalThis.fetch = vi.fn((url, options = {}) => {
+      const target = String(url);
+      if (target.endsWith("/auth/login/")) {
+        return Promise.resolve(
+          jsonResponse({
+            access: "cand-access",
+            refresh: "cand-refresh",
+            user: {
+              id: 21,
+              username: "cand_sched",
+              email: "cand_sched@example.com",
+              role: "CANDIDATE",
+            },
+          }),
+        );
+      }
+      if (target.endsWith("/auth/me/")) {
+        return Promise.resolve(
+          jsonResponse({
+            id: 21,
+            username: "cand_sched",
+            email: "cand_sched@example.com",
+            role: "CANDIDATE",
+          }),
+        );
+      }
+      if (target.endsWith("/auth/resumes/")) {
+        return Promise.resolve(
+          jsonResponse([
+            { id: 1, original_filename: "resume.pdf", parsed_skills: ["Python"] },
+          ]),
+        );
+      }
+      if (target.endsWith("/interviews/")) {
+        return Promise.resolve(jsonResponse([]));
+      }
+      if (target.endsWith("/interviews/generate/")) {
+        generatePayloads.push(JSON.parse(options.body));
+        return Promise.resolve(jsonResponse(createdInterview, 201));
+      }
+      if (target.endsWith("/interviews/901/")) {
+        return Promise.resolve(jsonResponse(createdInterview));
+      }
+      if (target.endsWith("/interviews/901/questions/")) {
+        return Promise.resolve(
+          jsonResponse([
+            { id: 1, order: 1, question_text: "Explain queues.", topic: "Systems" },
+          ]),
+        );
+      }
+      return prevFetch(url, options);
+    });
+
+    try {
+      render(<App />);
+      await user.type(screen.getByLabelText("Username"), "cand_sched");
+      await user.type(screen.getByLabelText("Password"), "StrongPass123!");
+      await user.click(screen.getByRole("button", { name: "Sign in" }));
+
+      await user.click(await screen.findByRole("link", { name: "Practice interviews" }));
+      const scheduleInput = await screen.findByLabelText("Schedule for later (optional)");
+      const generateBtn = screen.getByRole("button", { name: "Generate interview" });
+      await waitFor(() => expect(generateBtn).toBeEnabled());
+      await user.selectOptions(screen.getByLabelText("Resume"), "1");
+
+      fireEvent.change(scheduleInput, { target: { value: "2020-01-01T10:00" } });
+      await user.click(generateBtn);
+      expect(
+        await screen.findByText("Scheduled date and time must be in the future."),
+      ).toBeInTheDocument();
+      expect(generatePayloads).toHaveLength(0);
+
+      fireEvent.change(scheduleInput, { target: { value: "2099-06-15T14:30" } });
+      await user.click(screen.getByRole("button", { name: "Generate interview" }));
+
+      await waitFor(() => expect(generatePayloads).toHaveLength(1));
+      expect(generatePayloads[0].scheduled_at).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
+      expect(await screen.findByText(/Scheduled:/)).toBeInTheDocument();
+
+      await user.click(screen.getByRole("tab", { name: /Your sessions/i }));
+      expect(await screen.findByText(/Scheduled:/)).toBeInTheDocument();
     } finally {
       globalThis.fetch = prevFetch;
     }

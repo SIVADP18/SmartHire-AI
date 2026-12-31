@@ -267,3 +267,40 @@ export async function downloadInterviewReport(interviewId, format = "html") {
   link.remove();
   window.setTimeout(() => URL.revokeObjectURL(fileUrl), 30000);
 }
+
+export function fetchNotifications(token) {
+  return requestJson("/interviews/notifications/", { token });
+}
+
+export function fetchUnreadNotificationCount(token) {
+  return requestJson("/interviews/notifications/unread-count/", { token });
+}
+
+export function markNotificationRead(notificationId, token) {
+  return requestJson("/interviews/notifications/read/", {
+    method: "POST",
+    token,
+    body: JSON.stringify(
+      notificationId != null ? { notification_id: notificationId } : {},
+    ),
+  });
+}
+
+export function dismissNotification(notificationId, token) {
+  return requestJson(`/interviews/notifications/${notificationId}/`, {
+    method: "DELETE",
+    token,
+  });
+}
+
+export function fetchNotificationPreferences(token) {
+  return requestJson("/interviews/notifications/preferences/", { token });
+}
+
+export function updateNotificationPreferences(emailRemindersEnabled, token) {
+  return requestJson("/interviews/notifications/preferences/", {
+    method: "PATCH",
+    token,
+    body: JSON.stringify({ email_reminders_enabled: Boolean(emailRemindersEnabled) }),
+  });
+}
