@@ -76,6 +76,14 @@ jobs:
 
           remote_script = r"""
           set -euo pipefail
+
+          REPO_DIR="/home/ec2-user/AI-Driven-Interview-Intelligence-Platform-for-Communication-and-Candidate-Skill-Evaluation"
+
+          if [ -d "$REPO_DIR/smarthire-caddy" ]; then
+              chown -R ec2-user:ec2-user \
+                  "$REPO_DIR/smarthire-caddy"
+          fi
+
           sudo -u ec2-user -H bash -s <<'EC2_EOF'
           set -euo pipefail
 
