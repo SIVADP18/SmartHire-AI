@@ -46,7 +46,10 @@ from .models import (
 from .notification_service import (
     create_notification,
     notify_admin_event,
+    notify_interview_cancelled,
     notify_interview_completed,
+    notify_interview_rescheduled,
+    notify_interview_scheduled,
 )
 from .serializers import (
     AnswerSerializer,
@@ -55,6 +58,7 @@ from .serializers import (
     InterviewAssessmentSerializer,
     InterviewTranscriptSerializer,
     InterviewGenerationSerializer,
+    InterviewRescheduleSerializer,
     InterviewSerializer,
     QuestionSerializer,
 )
@@ -252,6 +256,11 @@ class GenerateInterviewView(APIView):
                     )
                 ]
             )
+        if interview.scheduled_at is not None:
+            try:
+                notify_interview_scheduled(interview)
+            except Exception:
+                logger.exception("Failed to send scheduled notification for interview %s", interview.pk)
         return Response(
             InterviewSerializer(interview).data,
             status=201,
@@ -266,6 +275,26 @@ class InterviewDetailView(generics.RetrieveDestroyAPIView):
         return Interview.objects.filter(
             candidate=self.request.user
         )
+
+    def patch(self, request, *args, **kwargs):
+        interview = self.get_object()
+        if interview.status in (
+            Interview.Status.COMPLETED,
+            Interview.Status.ABANDONED,
+        ):
+            raise ValidationError("Completed or cancelled interviews cannot be rescheduled.")
+        serializer = InterviewRescheduleSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        new_scheduled_at = serializer.validated_data["scheduled_at"]
+        old_scheduled_at = interview.scheduled_at
+        interview.scheduled_at = new_scheduled_at
+        interview.save(update_fields=["scheduled_at"])
+        if new_scheduled_at is not None and new_scheduled_at != old_scheduled_at:
+            try:
+                notify_interview_rescheduled(interview)
+            except Exception:
+                logger.exception("Failed to send reschedule notification for interview %s", interview.pk)
+        return Response(InterviewSerializer(interview).data)
 
 
 class StartInterviewView(APIView):
@@ -381,6 +410,10 @@ class AbandonInterviewView(APIView):
         interview.save(
             update_fields=["status", "completed_at", "elapsed_seconds"]
         )
+        try:
+            notify_interview_cancelled(interview)
+        except Exception:
+            logger.exception("Failed to send cancellation notification for interview %s", interview.pk)
         return Response(InterviewSerializer(interview).data)
 
 

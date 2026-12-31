@@ -3759,7 +3759,8 @@ class NotificationSystemTests(TestCase):
             notify_interview_completed(iv)
             notify_assessment_ready(iv, assessment)
 
-        self.assertEqual(len(mail.outbox), 4)
+        # Candidate-only: 1 candidate for completion + 1 candidate for assessment (recruiters do not receive emails)
+        self.assertEqual(len(mail.outbox), 2)
         cand_msg = mail.outbox[0]
         self.assertEqual(cand_msg.from_email, "noreply@smarthire.local")
         self.assertEqual(cand_msg.to, [self.candidate.email])
@@ -3822,6 +3823,76 @@ class NotificationSystemTests(TestCase):
                     message="Still persisted.",
                 )
                 self.assertTrue(Notification.objects.filter(pk=n3.pk).exists())
+
+    def test_candidate_only_console_email_backend_lifecycle(self):
+        import io
+        from contextlib import redirect_stdout
+        from datetime import timedelta
+        from django.conf import settings
+        from django.utils import timezone
+        from .models import Interview, Notification
+        from .notification_service import notify_admin_event, notify_interview_scheduled
+
+        self.assertEqual(settings.EMAIL_HOST, "smtp.gmail.com")
+        self.assertEqual(settings.EMAIL_PORT, 587)
+        self.assertTrue(settings.EMAIL_USE_TLS)
+
+        self.client.force_authenticate(self.candidate)
+        scheduled_1 = (timezone.now() + timedelta(days=1)).replace(microsecond=0)
+        scheduled_2 = (timezone.now() + timedelta(days=2)).replace(microsecond=0)
+
+        buf = io.StringIO()
+        with override_settings(
+            EMAIL_BACKEND="django.core.mail.backends.console.EmailBackend",
+            EMAIL_HOST="smtp.gmail.com",
+            EMAIL_PORT=587,
+            EMAIL_USE_TLS=True,
+            DEFAULT_FROM_EMAIL="noreply@smarthire.local",
+        ), redirect_stdout(buf):
+            gen_res = self.client.post(
+                "/api/interviews/generate/",
+                {
+                    "target_role": "Backend Engineer",
+                    "interview_type": Interview.InterviewType.TECHNICAL,
+                    "difficulty": Interview.Difficulty.MEDIUM,
+                    "total_questions": 2,
+                    "scheduled_at": scheduled_1.isoformat(),
+                },
+                format="json",
+            )
+            self.assertEqual(gen_res.status_code, 201)
+            iv_id = gen_res.data["id"]
+
+            iv = Interview.objects.get(pk=iv_id)
+            notify_interview_scheduled(iv)
+
+            patch_res = self.client.patch(
+                f"/api/interviews/{iv_id}/",
+                {"scheduled_at": scheduled_2.isoformat()},
+                format="json",
+            )
+            self.assertEqual(patch_res.status_code, 200)
+
+            cancel_res = self.client.post(f"/api/interviews/{iv_id}/abandon/")
+            self.assertEqual(cancel_res.status_code, 200)
+
+            admin_user = User.objects.create_user(
+                username="admin_no_email",
+                email="admin_no_email@example.com",
+                password="StrongPassword123!",
+                role=User.Role.ADMIN,
+            )
+            notify_admin_event(title="Admin only alert", message="No email should be sent.")
+            self.assertTrue(Notification.objects.filter(recipient=admin_user, title="Admin only alert").exists())
+
+        console_output = buf.getvalue()
+        self.assertIn(f"To: {self.candidate.email}", console_output)
+        self.assertIn("Interview scheduled: Backend Engineer", console_output)
+        self.assertIn("Interview rescheduled", console_output)
+        self.assertIn("Interview cancelled: Backend Engineer", console_output)
+        self.assertNotIn(self.recruiter.email, console_output)
+        self.assertNotIn("admin_no_email@example.com", console_output)
+        self.assertEqual(console_output.count("Subject: [SmartHire AI] Interview scheduled:"), 1)
 
 
 @unittest.skipUnless(

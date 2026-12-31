@@ -5,7 +5,7 @@ from celery import shared_task
 from django.utils import timezone
 
 from .models import Interview, Notification, TaskStatus
-from .notification_service import create_notification
+from .notification_service import _deliver_notification_email, create_notification
 from .transcription_service import run_transcription_task
 from .video_analysis_service import run_video_analysis_task
 
@@ -102,9 +102,29 @@ def send_pending_assessment_reminders(self, stale_minutes=15):
     return {"reminders_created": sent_count}
 
 
+@shared_task(bind=True, max_retries=2)
+def send_notification_email_task(self, recipient_id, title, message, interview_id=None, is_reminder=False):
+    """Asynchronously deliver a candidate-only notification email."""
+    from apps.accounts.models import User
+
+    recipient = User.objects.filter(pk=recipient_id).first()
+    if recipient is None:
+        return {"sent": False, "reason": "recipient_not_found"}
+    interview = Interview.objects.filter(pk=interview_id).first() if interview_id else None
+    sent = _deliver_notification_email(
+        recipient=recipient,
+        title=title,
+        message=message,
+        interview=interview,
+        is_reminder=is_reminder,
+    )
+    return {"sent": sent}
+
+
 __all__ = (
     "run_transcription_task",
     "run_video_analysis_task",
+    "send_notification_email_task",
     "send_upcoming_interview_reminders",
     "send_pending_assessment_reminders",
 )
