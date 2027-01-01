@@ -85,47 +85,47 @@ Technical candidates often lack structured, objective feedback on both *what* th
 
 ```mermaid
 flowchart TB
-    User["Candidate / Recruiter / Admin Browser"] -->|HTTPS| Vercel["Vercel SPA (React 19 + Vite)"]
-    Vercel -->|REST API + JWT over HTTPS| Caddy["Caddy 2 Reverse Proxy (DuckDNS TLS)"]
-    Caddy --> Django["Django 6.1 + DRF + Gunicorn"]
+    Browser["Candidate, Recruiter, and Admin Browser"] -->|HTTPS| Vercel["Vercel SPA - React 19 and Vite"]
+    Vercel -->|REST API and JWT| Caddy["Caddy 2 Reverse Proxy - DuckDNS TLS"]
+    Caddy --> Django["Django 6.1 and DRF on Gunicorn"]
     Django --> Postgres[("PostgreSQL 16")]
-    Django --> Redis[("Redis 7 Broker & Result Store")]
-    Django -->|Enqueue Tasks| CeleryWorker["Celery Worker (Whisper + MediaPipe + Email)"]
+    Django --> Redis[("Redis 7 Broker and Result Store")]
+    Django -->|Enqueue Tasks| CeleryWorker["Celery Worker - Whisper, MediaPipe, Email"]
     CeleryBeat["Celery Beat Scheduler"] -->|Periodic Tasks| Redis
     Redis --> CeleryWorker
     CeleryWorker --> Postgres
     CeleryWorker -->|Optional Consent| Gemini["Google Gemini API"]
-    CeleryWorker -->|Candidate-Only TLS 587| Gmail["Gmail SMTP (smtp.gmail.com)"]
+    CeleryWorker -->|Candidate Only TLS 587| Gmail["Gmail SMTP"]
 ```
 
 ### 2. AI Interview Processing Pipeline
 
 ```mermaid
 flowchart LR
-    A["PDF Resume Upload"] --> B["Skill & Profile Extraction"]
-    B --> C["Interview Generation (1-10 Qs)"]
-    C --> D["Live Interview Room (Webcam + Mic + Iris Widget)"]
-    D --> E["Answer Submission & Media Upload"]
-    E --> F["Celery: Whisper STT & Speech Metrics"]
-    E --> G["Celery: MediaPipe Face & Gaze Analysis"]
+    A["PDF Resume Upload"] --> B["Skill and Profile Extraction"]
+    B --> C["Interview Generation - 1 to 10 Questions"]
+    C --> D["Live Interview Room - Webcam, Mic, Iris Widget"]
+    D --> E["Answer Submission and Media Upload"]
+    E --> F["Celery Whisper STT and Speech Metrics"]
+    E --> G["Celery MediaPipe Face and Gaze Analysis"]
     F --> H["Weighted Assessment Engine"]
     G --> H
-    H --> I["PDF / HTML / JSON Report + Notifications"]
+    H --> I["PDF, HTML, JSON Report and Notifications"]
 ```
 
 ### 3. Audio Transcription & Video Analysis Pipeline
 
 ```mermaid
 flowchart TD
-    Rec["Uploaded Recording (.webm / .mp4)"] --> Split{"Celery Tasks"}
-    Split --> Audio["PyAV Audio Decode (16kHz Mono PCM)"]
-    Audio --> Silence{"Silence / Corruption Guard"}
-    Silence -->|Valid Speech| Whisper["faster-whisper (Local CPU int8)"]
-    Whisper --> Comm["Communication + Pronunciation Metrics"]
+    Rec["Uploaded Recording - webm or mp4"] --> Split{"Celery Background Tasks"}
+    Split --> Audio["PyAV Audio Decode - 16kHz Mono PCM"]
+    Audio --> Silence{"Silence and Corruption Guard"}
+    Silence -->|Valid Speech| Whisper["faster-whisper Local CPU int8"]
+    Whisper --> Comm["Communication and Pronunciation Metrics"]
     Split --> Video["OpenCV Frame Sampling"]
-    Video --> MP["MediaPipe FaceLandmarker (478 Landmarks + 52 Blendshapes)"]
-    MP --> Beh["Eye Contact, Face Visibility & Expression Metrics"]
-    Comm --> Score["InterviewAssessment & Feedback"]
+    Video --> MP["MediaPipe FaceLandmarker - 478 Landmarks"]
+    MP --> Beh["Eye Contact, Face Visibility, Blendshapes"]
+    Comm --> Score["InterviewAssessment and Feedback"]
     Beh --> Score
 ```
 
@@ -133,63 +133,63 @@ flowchart TD
 
 ```mermaid
 flowchart LR
-    Beat["Celery Beat (Single Instance)"] -->|"*/15 min"| UpTask["send_upcoming_interview_reminders"]
-    Beat -->|"*/30 min"| PendTask["send_pending_assessment_reminders"]
-    API["Django Views"] -->|".delay()"| TransTask["run_transcription_task"]
-    API -->|".delay()"| VidTask["run_video_analysis_task"]
-    Notif["notification_service.py"] -->|".delay() (Candidate Only)"| EmailTask["send_notification_email_task"]
-    UpTask --> Redis[("Redis 7")]
-    PendTask --> Redis
-    TransTask --> Redis
-    VidTask --> Redis
-    EmailTask --> Redis
-    Redis --> Worker["Celery Worker (--concurrency=2)"]
-    Worker --> PG[("PostgreSQL (select_for_update Row Lock)")]
+    Beat["Celery Beat - Single Instance"] -->|Every 15 min| UpTask["send_upcoming_interview_reminders"]
+    Beat -->|Every 30 min| PendTask["send_pending_assessment_reminders"]
+    API["Django Views"] -->|Async task| TransTask["run_transcription_task"]
+    API -->|Async task| VidTask["run_video_analysis_task"]
+    Notif["notification_service"] -->|Candidate only| EmailTask["send_notification_email_task"]
+    UpTask --> Broker[("Redis 7")]
+    PendTask --> Broker
+    TransTask --> Broker
+    VidTask --> Broker
+    EmailTask --> Broker
+    Broker --> Worker["Celery Worker - Concurrency 2"]
+    Worker --> PG[("PostgreSQL - Row Lock")]
 ```
 
 ### 5. Production Deployment Architecture
 
 ```mermaid
 flowchart TB
-    subgraph Client
-        Browser["User Browser"]
+    subgraph ClientSide
+        UserBrowser["User Browser"]
     end
-    subgraph VercelCloud["Vercel Edge Network"]
+    subgraph VercelEdge
         SPA["React Production Bundle"]
     end
-    subgraph AWS["AWS EC2 (ap-south-1) — Docker Compose"]
-        Caddy["caddy:2 (80/443 Auto TLS)"]
-        Backend["backend (Gunicorn :8000)"]
-        Worker["celery (Worker)"]
-        Beat["celery-beat (Scheduler)"]
-        DB[("db (postgres:16-alpine)")]
-        Redis[("redis:7-alpine")]
-        Media[("media_data Volume")]
+    subgraph AWS_EC2_Docker
+        Proxy["Caddy 2 - Ports 80 and 443"]
+        App["Django Backend - Gunicorn 8000"]
+        WorkerNode["Celery Worker"]
+        BeatNode["Celery Beat"]
+        DBNode[("PostgreSQL 16 Alpine")]
+        RedisNode[("Redis 7 Alpine")]
+        MediaVol[("media_data Volume")]
     end
-    Browser -->|HTTPS| SPA
-    SPA -->|HTTPS API| Caddy
-    Caddy --> Backend
-    Backend --> DB
-    Backend --> Redis
-    Backend --> Media
-    Worker --> DB
-    Worker --> Redis
-    Worker --> Media
-    Beat --> DB
-    Beat --> Redis
+    UserBrowser -->|HTTPS| SPA
+    SPA -->|HTTPS API| Proxy
+    Proxy --> App
+    App --> DBNode
+    App --> RedisNode
+    App --> MediaVol
+    WorkerNode --> DBNode
+    WorkerNode --> RedisNode
+    WorkerNode --> MediaVol
+    BeatNode --> DBNode
+    BeatNode --> RedisNode
 ```
 
 ### 6. GitHub Actions CI/CD Pipeline
 
 ```mermaid
 flowchart LR
-    Push["Push to myfork/SivaDP"] --> J1["Validate Backend Checks & Tests (SQLite)"]
-    Push --> J2["Validate Frontend Tests (Vitest) & Vite Build"]
-    Push --> J3["Validate PostgreSQL Concurrency Tests (postgres:16 + redis:7)"]
-    J1 --> Deploy["Deploy SmartHire AI to EC2 (AWS OIDC + SSM)"]
+    Push["Push to myfork SivaDP"] --> J1["Validate Backend Checks and Tests - SQLite"]
+    Push --> J2["Validate Frontend Tests and Vite Build"]
+    Push --> J3["Validate PostgreSQL Concurrency - Postgres 16 and Redis 7"]
+    J1 --> Deploy["Deploy SmartHire AI to EC2 - OIDC and SSM"]
     J2 --> Deploy
     J3 --> Deploy
-    Deploy --> Health["Verify /health/ & /health/ready/"]
+    Deploy --> Health["Verify Health and Readiness Probes"]
 ```
 
 ---
